@@ -6,7 +6,7 @@ Ce document synthétise les règles d'architecture, les conventions techniques, 
 
 ## 1. Contexte du projet
 
-* **Cadre** : BUT 3 Informatique (IUT d'Amiens) — TD1 : Startup / Outil de gestion de projet SaaS (Partie I & anticipation Partie II).
+* **Cadre** : BUT 3 Informatique (IUT d'Amiens) — TD1 : Startup / Outil de gestion de projet SaaS (Partie I : application ; Partie II : cluster MongoDB répliqué et shardé).
 * **Objectif** : Plateforme SaaS de gestion de projet type Trello / Notion / ClickUp multi-entreprises avec tableau Kanban, gestion des membres, des projets et des tâches.
 * **Isolation stricte** : Étanchéité absolue entre les entreprises clientes (*multi-tenancy*).
 * **Contrainte clé** : Lancement 100% autonome par une commande unique : `docker compose up -d --build`.
@@ -17,7 +17,7 @@ Ce document synthétise les règles d'architecture, les conventions techniques, 
 
 | Composant | Technologie | Justification |
 |---|---|---|
-| **Base de données** | MongoDB 7.0 | Modèle documentaire (imbrication checklist/commentaires), exigé pour le TD |
+| **Base de données** | MongoDB 7.0 (cluster : 2 shards × 3 nœuds, 3 config servers, 2 mongos) | Modèle documentaire (imbrication checklist/commentaires), exigé pour le TD |
 | **ODM** | Mongoose 8 | Validation de schémas, déclarations d'index, typage des ObjectId |
 | **Backend API** | Node.js 22 (Alpine) + Express 4 | Léger, direct, performant, sans couches superflues |
 | **Authentification** | JWT (`jsonwebtoken`) + `bcryptjs` | Sans état (*stateless*), horizontalement scalable |
@@ -70,19 +70,22 @@ Le modèle retenu est : **base partagée, collections partagées, discriminant `
 
 ---
 
-## 6. Préparation pour la Partie II : Réplication & Sharding
+## 6. Partie II : cluster MongoDB shardé et répliqué
 
-Le sujet stipule que la base évoluera vers un cluster distribué sans modifier le code source.
+Détails : `docs/SPECIFICATION_TECHNIQUE_PARTIE2.md` (architecture, flux, clé de sharding) et `docs/ANALYSE_RESULTATS.md` (tests).
 
-1. **Configuration par variables d'environnement** : Tout passe par [.env](file:///c:/Users/Alexis/taskflow/.env) :
-   * Standalone (actuel) : `mongodb://mongo:27017/taskflow`
-   * Replica Set : `mongodb://mongo1:27017,mongo2:27017,mongo3:27017/taskflow?replicaSet=rs0&readPreference=primaryPreferred&w=majority&retryWrites=true`
-   * Cluster Shardé : `mongodb://mongos1:27017,mongos2:27017/taskflow?w=majority&retryWrites=true`
-2. **Clés de Sharding alignées avec les index** :
-   * `tasks` : clé `{ companyId: 1, projectId: 1 }` $\rightarrow$ Toutes les requêtes Kanban ciblent un unique shard.
-   * `projects` : clé `{ companyId: 1 }`.
-   * `activities` : clé `{ companyId: 1, createdAt: 1 }`.
-3. **Connexion résiliente** : Le module [src/db.js](file:///c:/Users/Alexis/taskflow/src/db.js) gère une boucle de retry avec backoff (30 tentatives de 2s) pour tolérer le délai d'élection du nœud primaire (*Primary*) lors du démarrage d'un Replica Set.
+1. **Topologie** (`compose.yml`) : `cfgRS` (cfg1-3, port 27019), `shard1RS` (shard1a-c) et `shard2RS` (shard2a-c) sur le port 27018, `mongos1`/`mongos2` sur le port 27017. Réseau `mongo-cluster` interne : aucun port MongoDB exposé.
+2. **Initialisation** : le conteneur one-shot `mongo-init` exécute `mongo/scripts/init-cluster.js` (JavaScript mongosh, idempotent). `app` démarre seulement après sa réussite (`service_completed_successfully`).
+   * Piège mongosh : `runCommand` **lève une exception** sur `ok: 0`. Le helper `cmd()` l'intercepte. Toujours affecter le résultat à une variable avant `return` dans un `try`, sinon l'erreur échappe au `catch` (réécriture asynchrone de mongosh).
+3. **Clés de sharding** (sur collections vides, donc pré-découpées) :
+   * `tasks` : `{ companyId: "hashed", projectId: 1 }`
+   * `projects` : `{ companyId: "hashed" }`
+   * `activities` : `{ companyId: "hashed", createdAt: 1 }`
+   * `users`, `companies` : non shardées (index uniques `email` / `slug`).
+   * Les schémas Mongoose déclarent `shardKey` : `save()`/`deleteOne()` ciblent un seul shard.
+4. **Règle pour toute nouvelle requête** : inclure `companyId` (via `req.tenant()`), sinon la requête est diffusée à tous les shards (scatter-gather) et dépend de la disponibilité de chacun.
+5. **Connexion** : `MONGODB_URI` pointe vers les 2 mongos avec `w=majority&retryWrites=true&retryReads=true&readPreference=primaryPreferred`.
+6. **Fixtures** : `SEED_FIXTURE_COMPANIES` (40 par défaut) génère des entreprises `fixture-NNN` pour observer la répartition.
 
 ---
 
@@ -107,6 +110,15 @@ docker compose down
 docker compose down -v
 docker compose up -d --build
 
+# Démonstrations partie II (dans un conteneur mongos)
+docker compose exec mongos1 mongosh --quiet --file status-replication.js
+docker compose exec mongos1 mongosh --quiet --file status-sharding.js
+docker compose exec mongos1 mongosh --quiet --file probe.js     # pendant un test de panne
+
+# Tests de l'API (smoke) / sonde HTTP de disponibilité
+python scripts/test_api.py smoke
+python scripts/test_api.py probe 90
+
 # Régénération des spécifications au format PDF
 python scripts/generate_pdf.py
 ```
@@ -115,7 +127,7 @@ python scripts/generate_pdf.py
 
 ## 8. Comptes de démonstration
 
-Ces comptes sont insérés au démarrage si la base est vide (`SEED_DEMO=true`) :
+Ces comptes sont insérés au démarrage si la base est vide (`SEED_DEMO=true`). S'y ajoutent 40 entreprises générées (`user1@fixture-001.test`…, même mot de passe) :
 
 | Entreprise | Identifiant | Mot de passe | Rôle |
 |---|---|---|---|

@@ -276,27 +276,9 @@ Tous les index des données métier commencent par `companyId` : chaque requête
 
 ## 7. Évolution vers la réplication et le sharding (partie II)
 
-**Réplication** : seule l'URI change (`replicaSet=rs0`). Le pilote gère la bascule automatique en cas de perte du primaire ; `retryWrites=true` rejoue les écritures interrompues ; `w=majority` garantit la durabilité ; `readPreference=primaryPreferred` ou `secondaryPreferred` permet de répartir les lectures.
+La partie II est réalisée : l'application tourne sur un cluster shardé (2 shards répliqués sur 3 nœuds, 3 config servers, 2 routeurs `mongos`), initialisé automatiquement. Architecture des serveurs, flux réseaux et justification de la clé de sharding : **`SPECIFICATION_TECHNIQUE_PARTIE2.md`**. Mesures et observations : **`ANALYSE_RESULTATS.md`**.
 
-**Sharding** : l'application se connecte aux routeurs `mongos`. Clés de sharding proposées :
-
-| Collection | Clé de shard | Raison |
-|---|---|---|
-| tasks | `{ companyId: 1, projectId: 1 }` (ou `{ companyId: "hashed" }`) | collection la plus volumineuse ; toutes les requêtes filtrent sur `companyId` et `projectId` → requêtes ciblées sur un seul shard |
-| activities | `{ companyId: 1, createdAt: 1 }` | forte volumétrie en écriture |
-| projects | `{ companyId: 1 }` | requêtes toujours par entreprise |
-| users, companies | non shardées | faible volume ; `users.email` doit rester unique globalement, ce qui impose de ne pas la sharder sur `companyId` |
-
-```js
-sh.enableSharding("taskflow")
-sh.shardCollection("taskflow.tasks",      { companyId: 1, projectId: 1 })
-sh.shardCollection("taskflow.activities", { companyId: 1, createdAt: 1 })
-sh.shardCollection("taskflow.projects",   { companyId: 1 })
-```
-
-Les index existants commencent déjà par ces clés, et toutes les mises à jour de tâches incluent `companyId` dans leur filtre : aucune modification du code n'est requise.
-
-La suppression en cascade (entreprise → projets → tâches) n'utilise pas de transaction afin de fonctionner aussi sur un serveur standalone ; en replica set, elle pourrait être encapsulée dans une transaction multi-documents.
+La clé envisagée ici en partie I pour `tasks`, `{ companyId: 1, projectId: 1 }` à intervalles, a été remplacée par **`{ companyId: "hashed", projectId: 1 }`**. Les `ObjectId` étant croissants, une clé à intervalles aurait concentré toutes les nouvelles entreprises sur le dernier shard. Le reste du modèle (présence de `companyId` dans toutes les requêtes, index préfixés par `companyId`) a été conservé tel quel.
 
 ## 8. Sécurité
 
@@ -313,5 +295,5 @@ La suppression en cascade (entreprise → projets → tâches) n'utilise pas de 
 | Fichier | Contenu |
 |---|---|
 | `Dockerfile` | image `node:22-alpine`, `npm ci --omit=dev`, utilisateur `node`, healthcheck sur `/api/health` |
-| `compose.yml` | services `mongo` (image `mongo:7.0`, volume persistant, healthcheck `ping`) et `app` (build local, `env_file: .env`, démarre quand `mongo` est sain) |
-| `.env` | configuration complète (connexion, sécurité, données de démo) |
+| `compose.yml` | partie II : 9 `mongod` (config servers + 2 shards), 2 `mongos`, conteneur `mongo-init` et `app` (voir `SPECIFICATION_TECHNIQUE_PARTIE2.md`) |
+| `.env.example` / `.env` | configuration complète (connexion, sécurité, données de démo) ; `.env` facultatif, surcharge `.env.example` |

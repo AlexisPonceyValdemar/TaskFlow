@@ -198,7 +198,10 @@ hr {
 }
 """
 
-def generate_pdf(md_path, pdf_path, subtitle):
+AUTHORS = "Alexis Poncey Valdemar et Mathieu Sueur"
+
+
+def generate_pdf(md_path, pdf_path, subtitle, version="1.0 (Partie I)", date="Novembre 2026"):
     with open(md_path, "r", encoding="utf-8") as f:
         md_content = f.read()
 
@@ -231,9 +234,9 @@ def generate_pdf(md_path, pdf_path, subtitle):
     <div class="doc-subtitle">{subtitle}</div>
     <div class="doc-meta">
       <span><strong>Projet :</strong> TaskFlow (TD1 / SaaS Kanban)</span>
-      <span><strong>Auteur :</strong> Alexis Poncey Valdemar</span>
-      <span><strong>Date :</strong> Novembre 2026</span>
-      <span><strong>Version :</strong> 1.0 (Partie I)</span>
+      <span><strong>Auteurs :</strong> {AUTHORS}</span>
+      <span><strong>Date :</strong> {date}</span>
+      <span><strong>Version :</strong> {version}</span>
     </div>
   </div>
 
@@ -281,14 +284,26 @@ def generate_pdf(md_path, pdf_path, subtitle):
         print("Stdout:", res.stdout)
         print("Stderr:", res.stderr)
 
+DOCUMENTS = [
+    ("SPECIFICATION_FONCTIONNELLE",
+     "Description complète des fonctionnalités, rôles, parcours utilisateurs et règles de gestion",
+     "1.0 (Partie I)", "Novembre 2026"),
+    ("SPECIFICATION_TECHNIQUE",
+     "Architecture logicielle, modèle de données MongoDB, isolation multi-tenant et dimensionnement",
+     "1.1 (Partie I)", "Décembre 2026"),
+    ("SPECIFICATION_TECHNIQUE_PARTIE2",
+     "Architecture des serveurs, flux réseaux, réplication, sharding et choix de la clé",
+     "2.0 (Partie II)", "Décembre 2026"),
+    ("ANALYSE_RESULTATS",
+     "Observations des tests de réplication, de sharding et de panne",
+     "2.0 (Partie II)", "Décembre 2026"),
+]
+
 if __name__ == "__main__":
-    generate_pdf(
-        "docs/SPECIFICATION_FONCTIONNELLE.md",
-        "docs/SPECIFICATION_FONCTIONNELLE.pdf",
-        "Description complète des fonctionnalités, rôles, parcours utilisateurs et règles de gestion"
-    )
-    generate_pdf(
-        "docs/SPECIFICATION_TECHNIQUE.md",
-        "docs/SPECIFICATION_TECHNIQUE.pdf",
-        "Architecture logicielle, modèle de données MongoDB, isolation multi-tenant et dimensionnement"
-    )
+    # python scripts/generate_pdf.py                       -> tous les documents
+    # python scripts/generate_pdf.py ANALYSE_RESULTATS ...  -> seulement ceux cités
+    import sys
+    wanted = set(sys.argv[1:])
+    for name, subtitle, version, date in DOCUMENTS:
+        if not wanted or name in wanted:
+            generate_pdf(f"docs/{name}.md", f"docs/{name}.pdf", subtitle, version, date)
