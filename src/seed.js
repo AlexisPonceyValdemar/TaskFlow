@@ -1,5 +1,5 @@
 const bcrypt = require('bcryptjs');
-const { Company, User, Project, Task, DEFAULT_COLUMNS } = require('./models');
+const { Company, User, Project, Task, Activity, DEFAULT_COLUMNS } = require('./models');
 
 const DEMO_PASSWORD = 'TaskFlow2026!';
 
@@ -58,4 +58,71 @@ async function seed() {
   return true;
 }
 
-module.exports = { seed, DEMO_PASSWORD };
+// ---------------------------------------------------------------------
+//  Fixtures de charge : N entreprises fictives (utilisateurs, projets,
+//  tâches, activité) pour observer la répartition des données entre shards.
+//  Générateur pseudo-aléatoire à graine fixe : le jeu est reproductible.
+// ---------------------------------------------------------------------
+const SECTORS = ['Conseil', 'Industrie', 'Logistique', 'Santé', 'Banque', 'Énergie', 'Média', 'Retail', 'Édition', 'Transport'];
+const FIRST = ['Lucas', 'Emma', 'Hugo', 'Léa', 'Nathan', 'Manon', 'Louis', 'Inès', 'Jules', 'Sarah', 'Paul', 'Camille'];
+const LAST = ['Bernard', 'Thomas', 'Robert', 'Richard', 'Dubois', 'Moreau', 'Laurent', 'Simon', 'Michel', 'Garcia'];
+const PROJECTS = ['Migration cloud', 'Refonte CRM', 'Application mobile', 'Portail client', 'Data lake', 'Audit sécurité', 'Site e-commerce'];
+const VERBS = ['Rédiger', 'Tester', 'Déployer', 'Analyser', 'Corriger', 'Valider', 'Documenter', 'Optimiser', 'Préparer', 'Relire'];
+const OBJECTS = ['le cahier des charges', 'l’API de facturation', 'le tableau de bord', 'la base clients', 'le module d’export', 'les maquettes', 'le pipeline CI', 'la recette', 'le plan de reprise', 'les accès'];
+const PRIORITIES = ['low', 'medium', 'medium', 'high', 'urgent'];
+const STATUSES = DEFAULT_COLUMNS.map((c) => c.key);
+
+function prng(seed) {
+  let x = seed >>> 0;
+  return () => ((x = (Math.imul(x ^ (x >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0) / 4294967296);
+}
+
+async function seedFixtures(count) {
+  if (count <= 0 || (await Company.exists({ slug: 'fixture-001' }))) return 0;
+  const hash = await bcrypt.hash(DEMO_PASSWORD, 10);
+  const rnd = prng(2026);
+  const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
+  const day = 86400000;
+  const { Types } = require('mongoose');
+
+  for (let c = 1; c <= count; c++) {
+    const num = String(c).padStart(3, '0');
+    const company = await Company.create({
+      name: `${pick(SECTORS)} ${num}`, slug: `fixture-${num}`, plan: pick(['free', 'pro', 'enterprise']),
+      settings: { defaultColumns: DEFAULT_COLUMNS },
+    });
+    const users = await User.insertMany(Array.from({ length: 3 + Math.floor(rnd() * 4) }, (_, i) => ({
+      companyId: company._id, name: `${pick(FIRST)} ${pick(LAST)}`, email: `user${i + 1}@fixture-${num}.test`,
+      passwordHash: hash, role: i === 0 ? 'owner' : i === 1 ? 'admin' : 'member', jobTitle: 'Collaborateur',
+    })));
+    const projects = await Project.insertMany(Array.from({ length: 2 + Math.floor(rnd() * 3) }, () => ({
+      _id: new Types.ObjectId(), companyId: company._id, name: pick(PROJECTS), color: pick(['#6366f1', '#ec4899', '#10b981', '#f59e0b']),
+      memberIds: users.map((u) => u._id), columns: DEFAULT_COLUMNS, createdBy: users[0]._id,
+    })));
+    const tasks = [];
+    const activities = [];
+    for (const p of projects) {
+      const positions = Object.fromEntries(STATUSES.map((s) => [s, 0]));
+      for (let t = 0; t < 15 + Math.floor(rnd() * 20); t++) {
+        const status = pick(STATUSES);
+        const assignee = rnd() < 0.8 ? pick(users)._id : null;
+        const task = {
+          _id: new Types.ObjectId(), companyId: company._id, projectId: p._id, title: `${pick(VERBS)} ${pick(OBJECTS)}`,
+          status, position: positions[status]++, priority: pick(PRIORITIES), assigneeId: assignee, reporterId: users[0]._id,
+          dueDate: rnd() < 0.5 ? new Date(Date.now() + Math.floor(rnd() * 40 - 10) * day) : null,
+          completedAt: status === 'done' ? new Date() : null,
+        };
+        tasks.push(task);
+        activities.push({
+          companyId: company._id, projectId: p._id, taskId: task._id, actorId: users[0]._id, actorName: users[0].name,
+          action: 'task.created', details: { title: task.title }, createdAt: new Date(),
+        });
+      }
+    }
+    await Task.insertMany(tasks, { ordered: false });
+    await Activity.insertMany(activities, { ordered: false });
+  }
+  return count;
+}
+
+module.exports = { seed, seedFixtures, DEMO_PASSWORD };

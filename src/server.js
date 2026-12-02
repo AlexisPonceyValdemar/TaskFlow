@@ -5,7 +5,7 @@ const mongoose = require('mongoose');
 const config = require('./config');
 const { connect } = require('./db');
 const { auth, HttpError } = require('./lib');
-const { seed } = require('./seed');
+const { seed, seedFixtures } = require('./seed');
 const { initWebSocket } = require('./ws');
 
 const app = express();
@@ -49,6 +49,8 @@ app.use((err, req, res, next) => {
   try {
     await connect();
     if (config.seedDemo && (await seed())) console.log('[seed] données de démonstration créées');
+    const fixtures = await seedFixtures(config.seedFixtureCompanies);
+    if (fixtures) console.log(`[seed] ${fixtures} entreprises de test (fixtures) créées`);
     server.listen(config.port, () => console.log(`[app] TaskFlow écoute sur le port ${config.port}`));
   } catch (err) {
     console.error('[app] démarrage impossible :', err.message);
