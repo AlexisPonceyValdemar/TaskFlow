@@ -4,3 +4,6 @@ npm-debug.log
 docs
 *.md
 .git
+mongo
+scripts
+TaskFlow.zip

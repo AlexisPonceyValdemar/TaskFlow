@@ -1,31 +1,180 @@
 name: taskflow
 
-services:
-  mongo:
-    image: mongo:7.0
-    restart: unless-stopped
-    volumes:
-      - mongo-data:/data/db
-    healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-      start_period: 10s
-    # Port non exposé par défaut (sécurité). Décommenter pour se connecter avec Compass :
-    # ports:
-    #   - "27017:27017"
+# =====================================================================
+#  TaskFlow — Partie II : cluster MongoDB shardé et répliqué
+#
+#   app ──► mongos1 / mongos2 (routeurs, point d'entrée unique)
+#              │
+#              ├──► cfgRS    : cfg1, cfg2, cfg3            (config servers, métadonnées)
+#              ├──► shard1RS : shard1a, shard1b, shard1c   (shard n°1, replica set PSS)
+#              └──► shard2RS : shard2a, shard2b, shard2c   (shard n°2, replica set PSS)
+#
+#  mongo-init (one-shot) initialise les replica sets, ajoute les shards et
+#  shard les collections. L'application ne démarre qu'après sa réussite.
+#  Aucune commande manuelle n'est nécessaire : docker compose up -d --build
+# =====================================================================
 
+# ---------- Modèles communs (ancres YAML) ----------
+x-mongo-node: &mongo-node
+  image: mongo:7.0
+  restart: unless-stopped
+  networks: [mongo-cluster]
+
+x-shard-node: &shard-node
+  <<: *mongo-node
+  healthcheck:
+    test: ["CMD", "mongosh", "--port", "27018", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+    start_period: 10s
+
+x-config-node: &config-node
+  <<: *mongo-node
+  healthcheck:
+    test: ["CMD", "mongosh", "--port", "27019", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+    start_period: 10s
+
+x-mongos: &mongos
+  <<: *mongo-node
+  command: ["mongos", "--configdb", "cfgRS/cfg1:27019,cfg2:27019,cfg3:27019", "--bind_ip_all", "--port", "27017"]
+  depends_on:
+    cfg1: { condition: service_healthy }
+    cfg2: { condition: service_healthy }
+    cfg3: { condition: service_healthy }
+  # Scripts de démonstration : docker compose exec mongos1 mongosh --quiet --file status-sharding.js
+  volumes:
+    - ./mongo/scripts:/scripts:ro
+  working_dir: /scripts
+  healthcheck:
+    test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+    start_period: 10s
+
+# Options mongod communes : écoute sur toutes les interfaces du réseau interne,
+# cache WiredTiger limité (9 mongod sur une même machine de développement).
+x-shard1-cmd: &shard1-cmd ["mongod", "--shardsvr", "--replSet", "shard1RS", "--port", "27018", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25"]
+x-shard2-cmd: &shard2-cmd ["mongod", "--shardsvr", "--replSet", "shard2RS", "--port", "27018", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25"]
+x-config-cmd: &config-cmd ["mongod", "--configsvr", "--replSet", "cfgRS", "--port", "27019", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25"]
+
+services:
+  # ---------- Config servers (replica set cfgRS) ----------
+  cfg1:
+    <<: *config-node
+    hostname: cfg1
+    command: *config-cmd
+    volumes: [cfg1-data:/data/configdb]
+  cfg2:
+    <<: *config-node
+    hostname: cfg2
+    command: *config-cmd
+    volumes: [cfg2-data:/data/configdb]
+  cfg3:
+    <<: *config-node
+    hostname: cfg3
+    command: *config-cmd
+    volumes: [cfg3-data:/data/configdb]
+
+  # ---------- Shard n°1 (replica set shard1RS) ----------
+  shard1a:
+    <<: *shard-node
+    hostname: shard1a
+    command: *shard1-cmd
+    volumes: [shard1a-data:/data/db]
+  shard1b:
+    <<: *shard-node
+    hostname: shard1b
+    command: *shard1-cmd
+    volumes: [shard1b-data:/data/db]
+  shard1c:
+    <<: *shard-node
+    hostname: shard1c
+    command: *shard1-cmd
+    volumes: [shard1c-data:/data/db]
+
+  # ---------- Shard n°2 (replica set shard2RS) ----------
+  shard2a:
+    <<: *shard-node
+    hostname: shard2a
+    command: *shard2-cmd
+    volumes: [shard2a-data:/data/db]
+  shard2b:
+    <<: *shard-node
+    hostname: shard2b
+    command: *shard2-cmd
+    volumes: [shard2b-data:/data/db]
+  shard2c:
+    <<: *shard-node
+    hostname: shard2c
+    command: *shard2-cmd
+    volumes: [shard2c-data:/data/db]
+
+  # ---------- Routeurs mongos (2 instances : pas de point unique de défaillance) ----------
+  mongos1:
+    <<: *mongos
+    hostname: mongos1
+  mongos2:
+    <<: *mongos
+    hostname: mongos2
+
+  # ---------- Initialisation automatique du cluster (one-shot, idempotent) ----------
+  mongo-init:
+    image: mongo:7.0
+    restart: "no"
+    networks: [mongo-cluster]
+    command: ["mongosh", "--nodb", "--quiet", "--file", "/scripts/init-cluster.js"]
+    volumes:
+      - ./mongo/scripts:/scripts:ro
+    depends_on:
+      cfg1: { condition: service_healthy }
+      cfg2: { condition: service_healthy }
+      cfg3: { condition: service_healthy }
+      shard1a: { condition: service_healthy }
+      shard1b: { condition: service_healthy }
+      shard1c: { condition: service_healthy }
+      shard2a: { condition: service_healthy }
+      shard2b: { condition: service_healthy }
+      shard2c: { condition: service_healthy }
+      mongos1: { condition: service_started }
+      mongos2: { condition: service_started }
+
+  # ---------- Application ----------
   app:
     build: .
     restart: unless-stopped
-    # Toute la configuration (dont la chaîne de connexion MongoDB) est dans .env
-    env_file: .env
+    # Configuration : valeurs par défaut de .env.example, surchargées par .env s'il existe
+    env_file:
+      - path: .env.example
+        required: true
+      - path: .env
+        required: false
     ports:
       - "${APP_PORT:-3000}:${PORT:-3000}"
+    networks: [front, mongo-cluster]
     depends_on:
-      mongo:
-        condition: service_healthy
+      mongo-init: { condition: service_completed_successfully }
+      mongos1: { condition: service_healthy }
+      mongos2: { condition: service_healthy }
+
+networks:
+  # Réseau exposé : uniquement l'application (port 3000 publié)
+  front:
+  # Réseau interne du cluster : aucun accès depuis l'hôte ni Internet
+  mongo-cluster:
+    internal: true
 
 volumes:
-  mongo-data:
+  cfg1-data:
+  cfg2-data:
+  cfg3-data:
+  shard1a-data:
+  shard1b-data:
+  shard1c-data:
+  shard2a-data:
+  shard2b-data:
+  shard2c-data:

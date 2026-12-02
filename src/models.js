@@ -54,7 +54,8 @@ const projectSchema = new Schema(
     endDate: Date,
     createdBy: { type: Types.ObjectId, ref: 'User' },
   },
-  opts
+  // shardKey : Mongoose ajoute companyId au filtre de save()/deleteOne() → requête ciblée sur un seul shard
+  { ...opts, shardKey: { companyId: 1 } }
 );
 projectSchema.index({ companyId: 1, status: 1, name: 1 });
 projectSchema.index({ companyId: 1, memberIds: 1 });
@@ -91,9 +92,10 @@ const taskSchema = new Schema(
     comments: [commentSchema],
     completedAt: { type: Date, default: null },
   },
-  opts
+  // Clé de sharding du cluster : { companyId: 'hashed', projectId: 1 } (voir mongo/scripts/init-cluster.js)
+  { ...opts, shardKey: { companyId: 1, projectId: 1 } }
 );
-// Index alignés sur la future clé de sharding { companyId, projectId }
+// Index alignés sur la clé de sharding { companyId, projectId }
 taskSchema.index({ companyId: 1, projectId: 1, status: 1, position: 1 });
 taskSchema.index({ companyId: 1, assigneeId: 1, status: 1 });
 

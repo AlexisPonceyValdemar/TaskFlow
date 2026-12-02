@@ -13,7 +13,7 @@ module.exports = {
     // Exemples :
     //  standalone : mongodb://mongo:27017/taskflow
     //  replica set: mongodb://mongo1:27017,mongo2:27017,mongo3:27017/taskflow?replicaSet=rs0&readPreference=primaryPreferred&w=majority
-    //  sharding   : mongodb://mongos1:27017,mongos2:27017/taskflow
+    //  sharding   : mongodb://mongos1:27017,mongos2:27017/taskflow  (configuration de la partie II)
     uri: process.env.MONGODB_URI || 'mongodb://localhost:27017/taskflow',
     dbName: process.env.MONGODB_DB_NAME || undefined, // facultatif, sinon celui de l'URI
     maxPoolSize: int('MONGODB_MAX_POOL_SIZE', 20),
@@ -27,4 +27,6 @@ module.exports = {
     expiresIn: process.env.JWT_EXPIRES_IN || '8h',
   },
   seedDemo: (process.env.SEED_DEMO || 'false') === 'true',
+  // Entreprises fictives générées en plus des comptes de démo (fixtures pour observer le sharding)
+  seedFixtureCompanies: int('SEED_FIXTURE_COMPANIES', 0),
 };
