@@ -162,7 +162,7 @@ router.post('/tasks/:id/comments', wrap(async (req, res) => {
 }));
 
 router.delete('/tasks/:id/comments/:commentId', wrap(async (req, res) => {
-  const { task } = await loadTask(req);
+  const { task, project } = await loadTask(req);
   const c = task.comments.id(oid(req.params.commentId, 'commentaire'));
   if (!c) throw new HttpError(404, 'Commentaire introuvable');
   if (!c.authorId.equals(req.user._id) && !isAdmin(req.user)) throw new HttpError(403, 'Droits insuffisants');
